@@ -142,7 +142,7 @@ if (!["0.0.0.0", "::", "[::]"].includes(HOST)) ALLOWED_HOSTNAMES.add(HOST.toLowe
 
 function allowedHost(hostHeader) {
   const host = String(hostHeader || "").trim();
-  if (!host) return false;
+  if (!host || /[@/\\\s]/.test(host)) return false;
   try {
     return ALLOWED_HOSTNAMES.has(new URL(`http://${host}`).hostname.toLowerCase());
   } catch {
@@ -556,9 +556,11 @@ export async function startServer(options = {}) {
       server.listen(targetPort, HOST);
     });
 
+  let closed = false;
+  let takeOverTimer = null;
   const scheduleTakeOver = (targetPort) => {
     const tick = async () => {
-      if (server.listening) return;
+      if (closed || server.listening) return;
       try {
         if (await bindOnce(targetPort)) {
           console.log(`[magpie-account-map] took over http://${HOST}:${targetPort}/ after previous host exited`);
@@ -567,11 +569,22 @@ export async function startServer(options = {}) {
       } catch {
         return;
       }
-      const timer = setTimeout(tick, 1000);
-      timer.unref?.();
+      if (closed) return;
+      takeOverTimer = setTimeout(tick, 1000);
+      takeOverTimer.unref?.();
     };
-    const timer = setTimeout(tick, 1000);
-    timer.unref?.();
+    takeOverTimer = setTimeout(tick, 1000);
+    takeOverTimer.unref?.();
+  };
+
+  const close = () => {
+    closed = true;
+    if (takeOverTimer) {
+      clearTimeout(takeOverTimer);
+      takeOverTimer = null;
+    }
+    if (!server.listening) return Promise.resolve();
+    return new Promise((resolve) => server.close(() => resolve()));
   };
 
   const deadline = Date.now() + 8000;
@@ -598,7 +611,7 @@ export async function startServer(options = {}) {
     }
     if (Date.now() >= deadline) {
       throw new Error(
-        `port ${port} is already in use by another process — change it via: magpie plugin options magpie-account-map '{"port": ${port + 1}}'`,
+        `port ${port} is already in use by another process — change it via: magpie plugin options @magpie-community/page-account-map '{"port": ${port + 1}}'`,
       );
     }
     await new Promise((r) => setTimeout(r, 200));
@@ -610,7 +623,7 @@ export async function startServer(options = {}) {
       `[magpie-account-map] listening on http://${HOST}:${actualPort}/  gateway=${GATEWAY_URL}  ledger=${LEDGER_FILE}  build=${BUILD_ID}`,
     );
   }
-  return options.returnServer ? { port: actualPort, server, pageKey: PAGE_KEY } : actualPort;
+  return options.returnServer ? { port: actualPort, server, pageKey: PAGE_KEY, close } : actualPort;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

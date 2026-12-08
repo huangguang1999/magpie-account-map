@@ -1,7 +1,8 @@
 // Magpie page bootstrapper: locates the local Billing service via window.magpie.service
 // (for magpie web reverse proxy) or 127.0.0.1:<port> (desktop app), preserving lang & theme.
 (async () => {
-  const DEFAULT_PORT = 3497;
+  const DEFAULT_PORT = 3507;
+  const BRIDGE_TIMEOUT_MS = 1500;
   const words = {
     en: {
       title: "Billing",
@@ -22,6 +23,19 @@
       hint: (p) => `长时间未响应？请确认本机端口 ${p} 未被占用，或在插件选项中修改端口。`,
     },
   };
+
+  function withTimeout(promise, ms, fallbackValue) {
+    if (!promise || typeof promise.then !== "function") return Promise.resolve(promise);
+    let timer = null;
+    return Promise.race([
+      Promise.resolve(promise).finally(() => {
+        if (timer !== null) clearTimeout(timer);
+      }),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(fallbackValue), ms);
+      }),
+    ]);
+  }
 
   let lang = String(navigator.language || "en").toLowerCase().startsWith("zh") ? "zh" : "en";
   let port = DEFAULT_PORT;
@@ -49,39 +63,47 @@
   let service = "";
   let bridgeErr = "";
   const hasBridge = Boolean(window.magpie);
+  const TIMED_OUT = Symbol("timeout");
 
   try {
-    const current = await window.magpie?.ready;
-    if (current) {
-      if (typeof current.lang === "string" && current.lang) {
-        lang = current.lang.toLowerCase().startsWith("zh") ? "zh" : "en";
+    try {
+      const current = await withTimeout(window.magpie?.ready, BRIDGE_TIMEOUT_MS, TIMED_OUT);
+      if (current === TIMED_OUT) {
+        bridgeErr = "bridge timeout";
+      } else if (current) {
+        if (typeof current.lang === "string" && current.lang) {
+          lang = current.lang.toLowerCase().startsWith("zh") ? "zh" : "en";
+        }
+        if (typeof current.dark === "boolean") {
+          theme = current.dark ? "dark" : "light";
+        }
       }
-      if (typeof current.dark === "boolean") {
-        theme = current.dark ? "dark" : "light";
+    } catch (err) {
+      bridgeErr = String(err?.message || "handshake failed");
+    }
+
+    try {
+      const opts = await withTimeout(window.magpie?.options?.get?.(), BRIDGE_TIMEOUT_MS, null);
+      const n = Number(opts?.port);
+      if (Number.isInteger(n) && n > 0 && n < 65536) port = n;
+    } catch {
+      // fallback to DEFAULT_PORT
+    }
+
+    try {
+      const s = window.magpie?.service;
+      if (typeof s === "string" && s.trim()) {
+        const resolved = new URL(s.trim(), location.href);
+        if (resolved.protocol === "http:" || resolved.protocol === "https:") {
+          service = resolved.href;
+        }
       }
+    } catch {
+      // desktop mode uses loopback directly
     }
-  } catch (err) {
-    bridgeErr = String(err?.message || "handshake failed");
+  } finally {
+    clearInterval(creep);
   }
-
-  try {
-    const opts = await window.magpie?.options?.get?.();
-    const n = Number(opts?.port);
-    if (Number.isInteger(n) && n > 0 && n < 65536) port = n;
-  } catch {
-    // fallback to DEFAULT_PORT
-  }
-
-  try {
-    const s = window.magpie?.service;
-    if (typeof s === "string" && s.trim() && !/^\s*(javascript|data|vbscript):/i.test(s)) {
-      service = new URL(s.trim(), location.href).href;
-    }
-  } catch {
-    // desktop mode uses loopback directly
-  }
-
-  clearInterval(creep);
   const w = words[lang] || words.en;
   document.documentElement.lang = lang;
   document.title = w.title;

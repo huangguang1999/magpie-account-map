@@ -33,21 +33,21 @@ A **local-first, zero-dependency** [Magpie](https://github.com/yetone/magpie) pa
 ## Installation / 安装方式
 
 ```bash
-# Install from a GitHub repository / 从 GitHub 仓库安装
-magpie plugin add github:huangguang1999/magpie-account-map
+# Install from the Magpie community market / 从 Magpie 社区市场安装
+magpie plugin add @magpie-community/page-account-map
 
-# Or install from a local folder / 或从本地目录安装
-magpie plugin add /path/to/magpie-account-map
+# Or install directly from GitHub / 或直接从 GitHub 仓库安装
+magpie plugin add github:huangguang1999/magpie-account-map
 ```
 
 After installation, open **Plugins → Billing (账单)** in the Magpie sidebar.
 
 ### Plugin Options / 插件选项
 
-Default local loopback port is `3497`. If `3497` is in use on your machine, change it via:
+Default local loopback port is `3507`. If `3507` is in use on your machine, change it via:
 
 ```bash
-magpie plugin options <plugin-spec> '{"port": 3498}'
+magpie plugin options @magpie-community/page-account-map '{"port": 3508}'
 ```
 
 ---
@@ -76,7 +76,7 @@ When opening an empty ledger, the onboarding banner gives you three quick starts
 # Run unit & server integration tests (Node 20+ built-in test runner, zero dependencies)
 npm test
 
-# Run standalone local server (default http://127.0.0.1:3497)
+# Run standalone local server (default http://127.0.0.1:3507)
 node server.mjs
 ```
 

@@ -3354,7 +3354,7 @@
                     <div>
                       <span class="note-date">${esc(tx.date)}</span>
                       <strong>${esc(tx.plan)}</strong>
-                      <div style="font-size:11px;color:var(--dim)">${tx.amount !== null ? `${tx.amount} ${tx.currency}` : ""}${tx.amountCny ? ` (¥${tx.amountCny})` : ""} · ${esc(maskInlineEmails(tx.paymentMethod))}</div>
+                      <div style="font-size:11px;color:var(--dim)">${tx.amount !== null ? `${esc(tx.amount)} ${esc(tx.currency)}` : ""}${tx.amountCny ? ` (¥${esc(tx.amountCny)})` : ""} · ${esc(maskInlineEmails(tx.paymentMethod))}</div>
                     </div>
                     <span class="badge ${statusCls(tx.status)}">${esc(t(`tstatus.${tx.status}`))}</span>
                   </div>

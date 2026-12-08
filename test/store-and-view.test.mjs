@@ -1,10 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, realpathSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
+import plugin from "../index.mjs";
 import {
   LedgerStore,
   createDemoLedger,
@@ -27,8 +30,12 @@ import {
 } from "../lib/view-model.mjs";
 import { startServer } from "../server.mjs";
 
+const PKG_VERSION = JSON.parse(
+  readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "package.json"), "utf8"),
+).version;
+
 async function withTempStore(fn) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "magpie-billing-test-"));
+  const dir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "magpie-billing-test-")));
   const store = new LedgerStore(path.join(dir, "ledger.json"));
   try {
     await fn(store, dir);
@@ -562,8 +569,8 @@ function rawGet(port, requestPath, headers) {
 }
 
 test("HTTP server honors configDir, X-Plugin-Key auth, CORS, settings, and localized demo APIs", async () => {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "magpie-billing-srv-"));
-  const { port, server, pageKey } = await startServer({
+  const tmpDir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "magpie-billing-srv-")));
+  const { port, close, pageKey } = await startServer({
     port: 0,
     configDir: tmpDir,
     gateway: "http://127.0.0.1:1",
@@ -575,7 +582,7 @@ test("HTTP server honors configDir, X-Plugin-Key auth, CORS, settings, and local
     const ping = await fetch(`${base}/api/ping`).then((r) => r.json());
     assert.equal(ping.ok, true);
     assert.equal(ping.service, "magpie-account-map");
-    assert.equal(ping.version, "0.3.0");
+    assert.equal(ping.version, PKG_VERSION);
 
     const htmlRes = await fetch(`${base}/`);
     assert.equal(htmlRes.status, 200);
@@ -603,10 +610,13 @@ test("HTTP server honors configDir, X-Plugin-Key auth, CORS, settings, and local
     assert.equal(evilRoot.status, 403);
 
     // DNS rebinding: same-origin GETs from a rebound attacker domain carry no Origin,
-    // so a non-loopback Host must be refused before the page key or ledger is served.
+    // so a non-loopback Host (or smuggled userinfo Host) must be refused before leaking pageKey.
     const rebindRoot = await rawGet(port, "/", { Host: `evil.example:${port}` });
     assert.equal(rebindRoot.status, 421);
     assert.ok(!rebindRoot.body.includes(pageKey));
+    const smuggledHost = await rawGet(port, "/", { Host: `evil.example@127.0.0.1:${port}` });
+    assert.equal(smuggledHost.status, 421);
+    assert.ok(!smuggledHost.body.includes(pageKey));
     const rebindExport = await rawGet(port, "/api/export", {
       Host: `evil.example:${port}`,
       "X-Plugin-Key": pageKey,
@@ -659,7 +669,27 @@ test("HTTP server honors configDir, X-Plugin-Key auth, CORS, settings, and local
     assert.equal(clearRes.state.summary.isEmpty, true);
     assert.equal(clearRes.state.settings.displayCurrency, "USD");
   } finally {
-    await new Promise((resolve) => server.close(resolve));
+    await close();
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("OpenCode v1 plugin.server() starts in-process on options.port and closes cleanly", async () => {
+  const tmpDir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "magpie-billing-host-")));
+  assert.equal(typeof plugin.id, "string");
+  assert.equal(typeof plugin.server, "function");
+  const handle = await plugin.server(
+    { directory: tmpDir },
+    { port: 0, gateway: "http://127.0.0.1:1" },
+  );
+  try {
+    assert.equal(handle.ok, true);
+    assert.ok(Number.isInteger(handle.port) && handle.port > 0);
+    const ping = await fetch(`http://127.0.0.1:${handle.port}/api/ping`).then((r) => r.json());
+    assert.equal(ping.ok, true);
+    assert.equal(ping.version, PKG_VERSION);
+  } finally {
+    await handle.close();
     await rm(tmpDir, { recursive: true, force: true });
   }
 });

@@ -7,20 +7,20 @@
 <style>
   :root {
     color-scheme: light dark;
-    --bg: #f4f4f6;
-    --fg: #1c1c21;
-    --muted: #85858d;
-    --pill: #e6e6eb;
-    --accent: #4f46e5;
+    --bg: var(--magpie-bg, #f4f4f6);
+    --fg: var(--magpie-fg, #1c1c21);
+    --muted: var(--magpie-muted, #85858d);
+    --pill: var(--magpie-border, #e6e6eb);
+    --accent: var(--magpie-accent, #4f46e5);
     --red: #d64545;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #1a1a1e;
-      --fg: #ededf1;
-      --muted: #9c9ca6;
-      --pill: #2d2d33;
-      --accent: #a5b4fc;
+      --bg: var(--magpie-bg, #1a1a1e);
+      --fg: var(--magpie-fg, #ededf1);
+      --muted: var(--magpie-muted, #9c9ca6);
+      --pill: var(--magpie-border, #2d2d33);
+      --accent: var(--magpie-accent, #a5b4fc);
       --red: #f28b82;
     }
   }
