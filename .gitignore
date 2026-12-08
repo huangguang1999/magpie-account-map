@@ -1,0 +1,9 @@
+node_modules/
+.DS_Store
+*.log
+*.tmp
+.env
+.env.*
+ledger.json
+tmp/
+coverage/
