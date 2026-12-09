@@ -51,15 +51,16 @@ const RUNTIME_OPTS = {
   gateway: null,
   gatewayKey: "",
   configDir: null,
+  syncDir: "",
 };
 
 let GATEWAY_URL = "http://127.0.0.1:3425";
 
-function configureStorage(configDir) {
+function configureStorage(configDir, syncDir) {
   CONFIG_DIR = resolveMagpieConfigDir(ROOT, configDir);
   DATA_DIR = pluginDataDir(CONFIG_DIR);
   LEDGER_FILE = path.join(DATA_DIR, "ledger.json");
-  STORE = new LedgerStore(LEDGER_FILE);
+  STORE = new LedgerStore(LEDGER_FILE, { dataDir: DATA_DIR, syncDir });
 }
 
 function computeBuildId() {
@@ -70,6 +71,7 @@ function computeBuildId() {
     "lib/config.mjs",
     "lib/store.mjs",
     "lib/magpie-live.mjs",
+    "lib/sync.mjs",
     "lib/view-model.mjs",
     "static/i18n.js",
     "static/app.js",
@@ -213,6 +215,7 @@ async function buildCurrentState() {
       ...vm.meta,
       ledgerFile: LEDGER_FILE,
       configDir: CONFIG_DIR,
+      sync: STORE.syncStatus,
     },
     version: VERSION,
   };
@@ -532,10 +535,10 @@ export async function startServer(options = {}) {
   if (options.port !== undefined) RUNTIME_OPTS.port = Number(options.port);
   if (options.gateway) RUNTIME_OPTS.gateway = options.gateway;
   if (typeof options.gatewayKey === "string") RUNTIME_OPTS.gatewayKey = options.gatewayKey;
-  if (options.configDir) {
-    RUNTIME_OPTS.configDir = options.configDir;
-    configureStorage(options.configDir);
-  }
+  if (options.configDir) RUNTIME_OPTS.configDir = options.configDir;
+  // 同步文件夹每次启动都按这次的选项决定，不沿用上一次：选项里删掉 syncDir 就是关掉同步
+  RUNTIME_OPTS.syncDir = typeof options.syncDir === "string" ? options.syncDir : "";
+  configureStorage(RUNTIME_OPTS.configDir || undefined, RUNTIME_OPTS.syncDir);
 
   const port = Number(options.port !== undefined ? options.port : RUNTIME_OPTS.port);
   GATEWAY_URL = resolveGatewayUrl(RUNTIME_OPTS.gateway);
@@ -633,6 +636,8 @@ export async function startServer(options = {}) {
     console.log(
       `[magpie-account-map] listening on http://${HOST}:${actualPort}/  gateway=${GATEWAY_URL}  ledger=${LEDGER_FILE}  build=${BUILD_ID}`,
     );
+    // 开启同步时启动后先同步一次：本机的文件尽早出现在同步文件夹里，其他电脑的修改也先并进来
+    if (STORE.syncDir) STORE.load().catch(() => {});
   }
   return options.returnServer ? { port: actualPort, server, pageKey: PAGE_KEY, close } : actualPort;
 }
@@ -644,6 +649,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     port: Number.isInteger(envPort) && envPort >= 0 && envPort < 65536 ? envPort : undefined,
     gateway: process.env.GATEWAY || process.env.MAGPIE_GATEWAY || undefined,
     gatewayKey: process.env.MAGPIE_KEY || "",
+    syncDir: process.env.SYNC_DIR || "",
   }).catch((err) => {
     console.error("[magpie-account-map] fatal:", err?.message || err);
     process.exit(1);

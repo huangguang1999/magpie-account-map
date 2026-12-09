@@ -26,6 +26,7 @@ const plugin = {
             port,
             gateway: options?.gateway,
             configDir,
+            syncDir: typeof options?.syncDir === "string" ? options.syncDir : "",
             returnServer: true,
           }),
         )

@@ -4251,6 +4251,58 @@
     $("#setRateTRY").value = rates.TRY;
     const pathEl = $("#setLedgerPath");
     if (pathEl) pathEl.textContent = state.data?.meta?.ledgerFile || "ledger.json";
+    renderSyncStatus();
+  }
+
+  function fmtLocalTime(iso) {
+    const d = iso ? new Date(iso) : null;
+    if (!d || Number.isNaN(d.getTime())) return "";
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  // 多台电脑同步的状态。电脑名字和错误信息来自同步文件夹里其他电脑写的文件，一律用 textContent 放进页面。
+  function renderSyncStatus() {
+    const box = $("#setSyncBody");
+    if (!box) return;
+    const sync = state.data?.meta?.sync || { enabled: false };
+    const line = (text, cls) => {
+      const p = document.createElement("p");
+      if (cls) p.className = cls;
+      p.textContent = text;
+      return p;
+    };
+    box.replaceChildren();
+    if (!sync.enabled) {
+      box.append(line(t("set.syncOff")));
+      return;
+    }
+    if (sync.machine) box.append(line(t("set.syncThis", { name: sync.machine.name || sync.machine.id })));
+    const folder = line(t("set.syncFolder"));
+    const code = document.createElement("code");
+    code.textContent = sync.dir || "";
+    folder.append(code);
+    box.append(folder);
+    const peers = Array.isArray(sync.peers) ? sync.peers : [];
+    if (!peers.length) {
+      box.append(line(t("set.syncNoPeers")));
+    } else {
+      box.append(line(t("set.syncPeers")));
+      const list = document.createElement("ul");
+      list.className = "sync-peers";
+      for (const peer of peers) {
+        const li = document.createElement("li");
+        const name = peer.name || peer.id;
+        const time = fmtLocalTime(peer.writtenAt);
+        li.textContent = time ? t("set.syncPeer", { name, time }) : t("set.syncPeerNoTime", { name });
+        list.append(li);
+      }
+      box.append(list);
+    }
+    for (const err of Array.isArray(sync.errors) ? sync.errors : []) {
+      box.append(line(t("set.syncError", { file: err.file || sync.dir || "", error: err.error || "" }), "sync-error"));
+    }
+    box.append(line(t("set.syncHow"), "sync-how"));
   }
 
   function openSettings() {
