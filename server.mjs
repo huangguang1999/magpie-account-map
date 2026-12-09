@@ -570,6 +570,12 @@ export async function startServer(options = {}) {
       server.listen(targetPort, HOST);
     });
 
+  // 开启同步时，开始服务（直接占到端口，或等上一个宿主退出后接手端口）就先同步一次：
+  // 本机的文件尽早出现在同步文件夹里，其他电脑的修改也先并进来，不必等有人打开页面
+  const syncOnStart = () => {
+    if (STORE.syncDir) STORE.load().catch(() => {});
+  };
+
   let closed = false;
   let takeOverTimer = null;
   const scheduleTakeOver = (targetPort) => {
@@ -578,6 +584,7 @@ export async function startServer(options = {}) {
       try {
         if (await bindOnce(targetPort)) {
           console.log(`[magpie-account-map] took over http://${HOST}:${targetPort}/ after previous host exited`);
+          syncOnStart();
           return;
         }
       } catch {
@@ -636,8 +643,7 @@ export async function startServer(options = {}) {
     console.log(
       `[magpie-account-map] listening on http://${HOST}:${actualPort}/  gateway=${GATEWAY_URL}  ledger=${LEDGER_FILE}  build=${BUILD_ID}`,
     );
-    // 开启同步时启动后先同步一次：本机的文件尽早出现在同步文件夹里，其他电脑的修改也先并进来
-    if (STORE.syncDir) STORE.load().catch(() => {});
+    syncOnStart();
   }
   return options.returnServer ? { port: actualPort, server, pageKey: PAGE_KEY, close } : actualPort;
 }

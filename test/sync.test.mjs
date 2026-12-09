@@ -250,6 +250,55 @@ test("bad files in the sync folder are skipped and reported; a broken local ledg
   }
 });
 
+test("a service that takes over the port from an older one syncs right away", async () => {
+  const cfg = tempDir("mam-sync-takeover-");
+  const { spawn } = await import("node:child_process");
+  const { createServer } = await import("node:net");
+  const port = await new Promise((resolve) => {
+    const s = createServer().listen(0, "127.0.0.1", () => {
+      const free = s.address().port;
+      s.close(() => resolve(free));
+    });
+  });
+  // the older service runs on its own; the newer one runs as magpie's plugin host does, staying
+  // up while it waits for the port (on its own, a service that finds the port taken just exits)
+  const older = () =>
+    spawn(process.execPath, [path.join(ROOT, "server.mjs")], {
+      env: { ...process.env, PORT: String(port), MAGPIE_CONFIG_DIR: cfg, GATEWAY: "http://127.0.0.1:1", SYNC_DIR: "" },
+      stdio: "ignore",
+    });
+  const host = path.join(cfg, "host.mjs");
+  await writeFile(
+    host,
+    `const { default: plugin } = await import(${JSON.stringify(new URL("../index.mjs", import.meta.url).href)});\n` +
+      `await plugin.server({ directory: ${JSON.stringify(cfg)} }, { port: ${port}, syncDir: "sync" });\n` +
+      `setInterval(() => {}, 1000);\n`,
+  );
+  const newerHost = () => spawn(process.execPath, [host], { env: { ...process.env, MAGPIE_ADDR: "127.0.0.1:1" }, stdio: "ignore" });
+  const waitFor = async (check, ms = 15000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 200))) {
+      if (await check()) return true;
+    }
+    return false;
+  };
+  const syncDir = path.join(cfg, "magpie-account-map", "sync");
+  const first = older();
+  let second;
+  try {
+    assert.ok(await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/api/ping`).catch(() => null))?.ok));
+    second = newerHost();
+    await new Promise((r) => setTimeout(r, 3000)); // the newer one finds the port held and waits
+    assert.equal(second.exitCode, null);
+    assert.equal((await readdir(syncDir).catch(() => [])).length, 0);
+    first.kill();
+    assert.ok(await waitFor(async () => (await readdir(syncDir).catch(() => [])).some((f) => /^m_[0-9a-f]{12}\.json$/.test(f))));
+  } finally {
+    first.kill();
+    second?.kill();
+    await rm(cfg, { recursive: true, force: true });
+  }
+});
+
 test("the page sees whether sync is on, this computer and the others", async () => {
   const cfg = tempDir("mam-sync-srv-");
   try {
