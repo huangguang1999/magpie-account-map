@@ -445,23 +445,40 @@
     `;
   }
 
+  // 进行中的写请求数和写请求计数：后台自动刷新据此丢弃和保存操作交叉的读取结果，
+  // 免得较早读到的旧账本盖掉刚保存后返回的新账本
+  let pendingWrites = 0;
+  let writeSeq = 0;
+
   async function apiFetch(path, opts = {}) {
     const headers = { ...(opts.headers || {}), "X-Plugin-Key": API_KEY };
     if (opts.body && !headers["Content-Type"]) {
       headers["Content-Type"] = "application/json";
     }
-    const res = await fetch(path, { ...opts, headers });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const err = new Error(data.error || `HTTP ${res.status}`);
-      err.status = res.status;
-      err.code = data.code || "";
-      if (res.status === 401) {
-        showToast(t("app.sessionExpired"), "bad", 6000);
-      }
-      throw err;
+    const isWrite = Boolean(opts.method) && opts.method !== "GET";
+    if (isWrite) {
+      pendingWrites++;
+      writeSeq++;
     }
-    return data;
+    try {
+      const res = await fetch(path, { ...opts, headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const err = new Error(data.error || `HTTP ${res.status}`);
+        err.status = res.status;
+        err.code = data.code || "";
+        if (res.status === 401) {
+          showToast(t("app.sessionExpired"), "bad", 6000);
+        }
+        throw err;
+      }
+      return data;
+    } finally {
+      if (isWrite) {
+        pendingWrites--;
+        writeSeq++;
+      }
+    }
   }
 
   function effectiveActiveOnly() {
@@ -4235,6 +4252,58 @@
     }
   }
 
+  // 后台自动刷新：开启多台电脑同步后，另一台电脑的修改会在这里合并进来，开着的页面也要能看到。
+  // 页面在前台时每分钟读一次，页面回到前台或获得焦点时立刻读一次；内容没变就不重画，
+  // 免得打断正在看的视图。Magpie 重启插件后口令会变，读到 401 就整页重新加载拿新口令
+  // （页面刚打开 30 秒内不重载，防止反复刷新）。
+  const AUTO_REFRESH_MS = 60 * 1000;
+  let autoRefreshing = false;
+  let lastAutoRefresh = 0;
+
+  function stateKey(data) {
+    if (!data) return "";
+    const { generatedAt, ...rest } = data;
+    const meta = { ...(rest.meta || {}), magpieFetchedAt: undefined };
+    if (meta.sync) meta.sync = { ...meta.sync, checkedAt: undefined };
+    return JSON.stringify({ ...rest, meta });
+  }
+
+  async function autoRefresh() {
+    if (autoRefreshing || pendingWrites > 0 || document.hidden || !state.data) return;
+    if (Date.now() - lastAutoRefresh < 5000) return;
+    autoRefreshing = true;
+    lastAutoRefresh = Date.now();
+    const seq = writeSeq;
+    try {
+      const res = await fetch("api/state", { headers: { "X-Plugin-Key": API_KEY } });
+      if (res.status === 401) {
+        if (performance.now() > 30000) location.reload();
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      if (seq !== writeSeq || pendingWrites > 0) return;
+      const changed = stateKey(data) !== stateKey(state.data);
+      state.data = data;
+      if (!changed) return;
+      renderMain();
+      if (state.drawerTarget) openDrawer(state.drawerTarget.type, state.drawerTarget.id);
+      if (!$("#settingsModal").hidden) renderSyncStatus();
+    } catch {
+      // 服务暂时连不上（比如 Magpie 正在重启插件）：下一次再试
+    } finally {
+      autoRefreshing = false;
+    }
+  }
+
+  function startAutoRefresh() {
+    setInterval(autoRefresh, AUTO_REFRESH_MS);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) autoRefresh();
+    });
+    window.addEventListener("focus", autoRefresh);
+  }
+
   function populateSettingsInputs() {
     const s = state.data?.settings || {};
     const rates = { ...DEFAULT_RATES_TO_CNY, ...(s.ratesToCny || {}) };
@@ -4968,4 +5037,5 @@
   }
 
   loadState();
+  startAutoRefresh();
 })();
