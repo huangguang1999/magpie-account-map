@@ -62,6 +62,10 @@
             </button>
           </div>
         </div>
+        <button class="btn" id="btnSyncProviders" type="button" data-i18n-title="action.syncProvidersTitle" title="Rewrite imported account names from current provider aliases">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8a5.5 5.5 0 0 1 9.4-3.9"/><path d="M11.5 2.5v2.25H9.25"/><path d="M13.5 8a5.5 5.5 0 0 1-9.4 3.9"/><path d="M4.5 13.5v-2.25H6.75"/></svg>
+          <span data-i18n="action.syncProviders">Resync providers</span>
+        </button>
         <button class="btn" id="btnRefresh" type="button" data-i18n-title="action.refreshTitle" title="Refresh live Magpie account quotas">
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.68"/><path d="M13.5 2.5v2.75h-2.75"/></svg>
           <span data-i18n="action.refresh">Refresh</span>
@@ -99,6 +103,7 @@
         </nav>
 
         <div class="toolbar-right">
+          <button class="btn" id="btnPick" type="button" aria-pressed="false" data-i18n="pick.toggle">✓ Select</button>
           <label class="switch-row" id="onlyRoutedWrap" data-i18n-title="filter.onlyRoutedTitle" title="Show only billing records linked to active Magpie routed accounts">
             <span id="onlyRoutedLabel" data-i18n="filter.onlyRouted">Routed only</span>
             <input type="checkbox" id="chkOnlyRouted" class="mp-switch" checked>
@@ -117,7 +122,16 @@
         </label>
         <div class="pill-group segs" id="channelFilter"></div>
         <div class="pill-group segs" id="productFilter"></div>
+        <label class="card-filter">
+          <select id="cardFilter" data-i18n-aria="filter.card" aria-label="Payment card"></select>
+        </label>
         <div class="filter-status" id="filterStatus" hidden></div>
+      </div>
+      <div class="pick-bar" id="pickBar" hidden>
+        <span id="pickCount"></span>
+        <label><span data-i18n="pick.channel">Channel</span><select id="pickChannel"></select></label>
+        <label><span data-i18n="pick.card">Card</span><select id="pickCard"></select></label>
+        <button class="btn btn-primary" id="btnPickApply" type="button" data-i18n="pick.apply">Apply to selected</button>
       </div>
     </section>
 

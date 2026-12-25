@@ -197,6 +197,35 @@ test("LedgerStore notes, recordRenewal, importFromMagpie, and backup merge/repla
     ]);
     assert.equal(c2, 0);
 
+    const plan = { provider: "bailian-token-plan", user: "", pin: "bailian-token-plan/pin", plan: "Token Plan" };
+    assert.equal((await store.importFromMagpie([plan])).importedCount, 1);
+    assert.equal((await store.importFromMagpie([plan])).importedCount, 0);
+    cur = await store.load();
+    const saved = cur.services.find((s) => s.magpieProvider === "bailian-token-plan");
+    assert.equal(saved.magpieUser, "bailian-token-plan/pin");
+    assert.equal((await store.importFromMagpie([{ provider: "bailian-token-plan", user: "", plan: "Token Plan" }])).importedCount, 0);
+
+    const named = await store.importFromMagpie([{ provider: "grok", user: "old-name", alias: "old-name" }]);
+    assert.equal(named.importedCount, 1);
+    const renamed = await store.syncProviderNames([{ provider: "grok", user: "old-name", alias: "New Name", plan: "Plus", until: "2026-12-30T09:12:30Z" }]);
+    assert.equal(renamed.updated, 1);
+    assert.equal(renamed.imported, 0);
+    assert.equal((await store.syncProviderNames([{ provider: "grok", user: "old-name", alias: "New Name", plan: "Plus" }])).imported, 0);
+    const synced = (await store.load()).services.find((s) => s.magpieUser === "old-name");
+    assert.equal(synced.email, "New Name");
+    assert.equal(synced.plan, "Plus");
+    const viewed = buildViewModel({
+      ledger: await store.load(),
+      onlyRouted: false,
+      now: new Date(2026, 11, 26),
+      magpieLive: { connected: true, accounts: [{ provider: "grok", user: "old-name", plan: "Plus", until: "2026-12-30T09:12:30Z" }] },
+    });
+    assert.equal(viewed.services.find((s) => s.magpieUser === "old-name").renewsOn, "2026-12-30");
+    const mailbox = await store.importFromMagpie([{ provider: "claude", user: "kept@example.com", alias: "Kept" }]);
+    assert.equal(mailbox.importedCount, 1);
+    await store.syncProviderNames([{ provider: "claude", user: "kept@example.com", alias: "Other" }]);
+    assert.equal((await store.load()).services.find((s) => s.magpieUser === "kept@example.com").email, "kept@example.com");
+
     cur = await store.load();
     const bobSvc = cur.services.find((s) => s.magpieUser === "setup-token-1");
     assert.ok(bobSvc);

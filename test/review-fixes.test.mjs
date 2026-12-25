@@ -194,6 +194,7 @@ test("quotas come from ?kept=1 with the gateway's alias, and providers.json is n
       kind: "subscription",
       user: "me@example.com",
       alias: "from-gateway",
+      until: "2026-12-25T18:42:37Z",
       windows: [{ name: "5 hours", used: 0, remaining: 100, notReadSince: "2026-12-08T00:00:00Z" }],
     },
   ]);
@@ -207,6 +208,7 @@ test("quotas come from ?kept=1 with the gateway's alias, and providers.json is n
     const live = await readMagpieLive({ gatewayUrl: gw.url });
     assert.equal(live.connected, true);
     assert.equal(live.accounts[0].alias, "from-gateway");
+    assert.equal(live.accounts[0].until, "2026-12-25T18:42:37Z");
     assert.equal("active" in live.accounts[0], false);
     assert.equal("on" in live.accounts[0], false);
 
@@ -220,6 +222,16 @@ test("quotas come from ?kept=1 with the gateway's alias, and providers.json is n
       body: JSON.stringify({ name: "Visa" }),
     }).then((r) => r.text());
     assert.ok(!body.includes("FROM_FILE") && !body.includes("sk-secret"));
+    const save = (nextRenewDate) => fetch(`${base}/api/services`, {
+      method: "POST",
+      headers: { "X-Plugin-Key": key, "Content-Type": "application/json" },
+      body: JSON.stringify({ id: "sample", product: "claude", email: "me@example.com", nextRenewDate }),
+    });
+    assert.equal((await save("2026-02-30")).status, 400);
+    const manual = await (await save("2030-03-05")).json();
+    assert.equal(manual.state.services[0].nextRenewDate, "2030-03-05");
+    const automatic = await (await save("")).json();
+    assert.equal(automatic.state.services[0].dateSource, "magpie");
     assert.ok(gw.asked.length >= 5);
     assert.ok(gw.asked.every((u) => u === "/v1/magpie/quotas?kept=1"), gw.asked.join(", "));
     server.close();
@@ -227,6 +239,40 @@ test("quotas come from ?kept=1 with the gateway's alias, and providers.json is n
     gw.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("account expiry uses local time, exact binding and manual overrides, never quota resets", () => {
+  const ledger = createEmptyLedger();
+  const now = new Date(2026, 11, 26, 0, 10);
+  const expiry = new Date(2026, 11, 26, 2, 42, 37).toISOString();
+  const accounts = [
+    { provider: "codex", user: "team", plan: "team", windows: [{ resetsAt: expiry }] },
+    { provider: "codex", user: "plus", plan: "plus", until: expiry },
+  ];
+  const make = (user, extra) => normalizeService({ id: user, product: "openai", email: "shared@example.invalid",
+    magpieProvider: "codex", magpieUser: user, ...extra });
+  ledger.services = [make("team"), make("plus")];
+  const view = () => buildViewModel({ ledger, now, magpieLive: { connected: true, accounts } });
+  const result = view();
+  assert.equal(result.services[0].expiresOn, "");
+  assert.equal(result.services[1].nextRenewDate, "");
+  assert.equal(result.services[1].magpie.expiresOn, "2026-12-26");
+  assert.deepEqual(result.renewals.map((r) => [r.serviceId, r.renewsOn, r.daysUntil]), [["plus", "2026-12-26", 0]]);
+  assert.equal(result.summary.renewIn7DaysCount, 1);
+  accounts[1].until = "2027-01-28";
+  assert.equal(view().services[1].renewsOn, "2027-01-28");
+  ledger.services[1] = make("plus", { nextRenewDate: "2027-02-01", renewDay: 5 });
+  assert.equal(view().services[1].renewsOn, "2027-02-01");
+  assert.equal(view().services[1].dateSource, "manual");
+  ledger.services[1] = make("plus", { autoRenew: false });
+  assert.equal(view().services[1].expiresOn, "2027-01-28");
+  assert.equal(view().renewals.length, 0);
+  ledger.services[1] = make("plus");
+  for (const until of ["2026-12-25", "2026-02-30", "not-a-date", null]) {
+    accounts[1].until = until;
+    assert.equal(view().renewals.length, 0);
+  }
+  assert.equal(nextRenewal(make("plus", { nextRenewDate: "2026-12-31" }), [], new Date(2027, 1, 1)).date, "2027-02-28");
 });
 
 test("quarterly, yearly and weekly subscriptions don't renew every month", () => {

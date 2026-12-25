@@ -9,19 +9,22 @@ A **local-first, zero-dependency** [Magpie](https://github.com/yetone/magpie) pa
 ## Features / 核心功能
 
 - **Works for Both Simple & Multi-Tier Billing / 兼顾直付与多层级账单**
-  - **Direct-billed subscriptions**: bind a payment card directly to any subscription (`Card → AI Subscription`) — no intermediary store account required.
-  - **Multi-tier billing accounts**: optionally group subscriptions under Apple App Store, Google Play, PayPal, or regional billing accounts (`Card → Billing Account → AI Subscription`), with card binding density warnings and activity notes.
+  - **Direct-billed subscriptions**: choose the website billing subject, then bind payment cards (`Website → Card → AI Subscription`).
+  - **App Store subscriptions** are available in the channel filter and graph even before the first entry. Select the empty **AppStore订阅** node to add one, or edit an existing subscription and choose that subject. Apple ID and card details are optional.
+  - **Multi-tier billing accounts**: optionally group subscriptions under Apple App Store, Google Play, PayPal, or regional billing accounts (`Billing Account → Card / Balance → AI Subscription`), with card binding density warnings and activity notes.
 - **Any AI Provider & Billing Cycle / 开放产品与全周期计费**
   - Built-in support for Claude, OpenAI / Codex, Gemini, Antigravity (`agy-cli`), Cursor, GitHub Copilot, Grok, Kiro, DeepSeek, OpenRouter, Zed, Devin, Factory, ZCode, Qoder, **plus arbitrary custom product slugs**.
   - Supports **Monthly, Quarterly, Yearly, Weekly, Pay-as-you-go, Trial, and One-time** billing cycles, with dynamic channel and product filter pills driven by your actual ledger.
 - **Live Magpie Quota Fusion / 本机 Magpie 实时额度联动**
   - Shows the 5h / 7d quota windows and account aliases Magpie last read, from your local Magpie gateway (`GET /v1/magpie/quotas?kept=1`, which never makes Magpie ask a vendor). Windows Magpie hasn't read since they reset, text-only windows and unlimited ones are shown as such, not as a percentage.
-  - Monthly subscriptions renew on their day of the month; quarterly, yearly and weekly ones are projected from their next renewal date or their last paid transaction.
+  - The subscription editor uses the matched account's `until` in the plugin host's local time zone. Enter a renewal or expiry date to override it. Clear the date to follow Magpie again. Quota window resets never set billing dates.
+  - With auto-renew enabled, the calendar uses that date as the expected renewal. Without a date, monthly plans use their renewal day, and quarterly, yearly and weekly plans can use the last paid transaction. A past Magpie expiry never implies another payment.
+  - 订阅编辑页优先使用手填日期，清空后自动跟随 Magpie 的账号有效期。未开启自动续费时只显示到期日。
   - Defaults to focusing on your active Magpie routed pool (`Routed only`), with one-click toggle to view all local/archived records and one-click import for newly discovered routed accounts.
 - **Interactive Spend Timeline & Ledger / 订阅消费时间线与明细表**
   - Magpie-styled SVG Gantt timeline showing paid periods, free trials, cancellations/refunds, subscription gaps, and upcoming scheduled renewals, color-coded by payment method or billing region with a CVD-safe palette (light & dark themes) and keyboard accessibility.
-- **Adaptive 3/4-Column Topology Graph / 自适应连线图谱**
-  - Interactive SVG Bezier topology (`Cards → [Billing Accounts] → Subscriptions → Magpie Live / Devices`) with hover path highlighting, click-to-pin, and right-hand detail drawer.
+- **Billing-Subject-First Topology Graph / 付款主体优先的连线图谱**
+  - Interactive SVG Bezier topology (`Billing Subjects → Cards / Methods → Subscriptions → Magpie Live / Devices`) with hover path highlighting, keyboard activation, click-to-pin, and right-hand detail drawer. Each card connects only to subscriptions using it; shared cards and balance placeholders are scoped to their billing subject.
 - **Multi-Currency Display & Custom FX Rates / 多币种展示与自定义汇率**
   - Switch your primary display currency between **USD, CNY, EUR, GBP, JPY, HKD, and TRY**, with editable exchange rates and one-click reset to defaults.
 - **Bilingual UI & Native Magpie Theme / 中英双语与宿主主题融合**

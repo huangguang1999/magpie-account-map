@@ -24,6 +24,7 @@ import {
   createDemoLedger,
   createEmptyLedger,
   LedgerStore,
+  isCalendarDate,
   normalizeCard,
   normalizeDevice,
   normalizeMaintainer,
@@ -277,6 +278,9 @@ async function handleApi(req, res, pathname) {
   // AI 服务账号 CRUD + 确认续费
   if (pathname === "/api/services" && req.method === "POST") {
     const body = await readJsonBody(req);
+    if (body.nextRenewDate !== undefined && body.nextRenewDate !== "" && !isCalendarDate(body.nextRenewDate)) {
+      return sendJson(res, 400, { error: "Invalid renewal date (YYYY-MM-DD)" });
+    }
     const { item } = await STORE.upsertEntity("services", normalizeService, body);
     return sendJson(res, 200, { ok: true, id: item?.id || "", state: await buildCurrentState() });
   }
@@ -325,6 +329,15 @@ async function handleApi(req, res, pathname) {
     const vm = buildViewModel({ ledger, magpieLive });
     const { importedCount } = await STORE.importFromMagpie(vm.unmatchedMagpie || []);
     return sendJson(res, 200, { ok: true, importedCount, state: await buildCurrentState() });
+  }
+
+  if (pathname === "/api/sync-providers" && req.method === "POST") {
+    const magpieLive = await readMagpieLive({
+      gatewayUrl: GATEWAY_URL,
+      gatewayKey: RUNTIME_OPTS.gatewayKey,
+    });
+    const { updated, imported } = await STORE.syncProviderNames(magpieLive.accounts || []);
+    return sendJson(res, 200, { ok: true, updated, imported, state: await buildCurrentState() });
   }
 
   // 全局设置（汇率、默认展示币种、卡片告警阈值、路由账号作用域开关）

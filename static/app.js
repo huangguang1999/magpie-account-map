@@ -28,6 +28,9 @@
     view: "cards",
     channel: "all",
     product: "all",
+    card: "all",
+    selecting: false,
+    picked: new Set(),
     activeOnly: true,
     search: "",
     privacy: false,
@@ -77,6 +80,11 @@
     other: "AI",
   };
 
+  function channelFamily(channel) {
+    return String(channel || "").startsWith("apple") ? "apple" : String(channel || "");
+  }
+
+  const CHANNEL_FORM = ["apple", "google-play", "paypal", "direct", "other"];
   const CHANNEL_ORDER = [
     "apple",
     "apple-us",
@@ -264,16 +272,14 @@
 
   // 续费日：月付显示「每月 N 日」，季付、年付、周付等显示服务端推算的下一次续费日期
   function renewDateLabel(x) {
-    if (x?.renewsMonthly) return t("ops.dayLabel", { day: x.renewDay });
-    return x?.renewsOn || "";
+    if (x?.renewsOn) return x.renewsOn;
+    if (x?.expiresOn) return t("date.validUntil", { date: x.expiresOn });
+    return "";
   }
 
   function renewWhenText(s) {
-    if (s.daysUntilRenew === null || s.daysUntilRenew === undefined) return "";
-    const when = fmtWhen(s.daysUntilRenew);
-    return s.renewsMonthly
-      ? t("cards.renewMonthly", { day: s.renewDay, when })
-      : t("cards.renewOnDate", { date: s.renewsOn, when });
+    if (!s.renewsOn) return renewDateLabel(s);
+    return t("cards.renewOnDate", { date: s.renewsOn, when: fmtWhen(s.daysUntilRenew) });
   }
 
   // 额度窗口：只有百分比读数才显示「剩 N%」。重置后未读取、只有文字、不限量和余额类窗口另行显示，
@@ -486,7 +492,7 @@
   }
 
   function hasExplicitFilter() {
-    return state.channel !== "all" || state.product !== "all" || state.search.trim() !== "";
+    return state.channel !== "all" || state.product !== "all" || state.card !== "all" || state.search.trim() !== "";
   }
 
   // =========================================================================
@@ -526,9 +532,6 @@
     for (const m of d.maintainers || []) {
       if (m.channel) chSet.add(m.channel);
     }
-    const hasDirectCards = (d.unmatchedServices || []).some((s) => (s.cards || []).length > 0);
-    if (hasDirectCards) chSet.add("direct");
-
     const channels = CHANNEL_ORDER.filter((ch) => chSet.has(ch));
     const hasAlerts = (d.alerts || []).length > 0 || state.channel === "alert";
 
@@ -565,6 +568,18 @@
     ];
     const prodEl = $("#productFilter");
     if (prodEl) prodEl.innerHTML = prodPills.join("");
+
+    const cards = d.paymentCards || [];
+    const cardEl = $("#cardFilter");
+    if (cardEl) {
+      if (state.card !== "all" && state.card !== "none" && !cards.some((c) => c.id === state.card)) state.card = "all";
+      cardEl.innerHTML = [
+        `<option value="all">${esc(t("filter.allCards"))}</option>`,
+        `<option value="none">${esc(t("filter.noCard"))}</option>`,
+        ...cards.map((c) => `<option value="${esc(c.id)}">${esc(cardOptionLabel(c))}</option>`),
+      ].join("");
+      cardEl.value = state.card;
+    }
   }
 
   function syncControlStates() {
@@ -585,12 +600,103 @@
     }
     const chkActive = $("#chkActiveOnly");
     if (chkActive) chkActive.checked = state.activeOnly;
+    const pickBtn = $("#btnPick");
+    if (pickBtn) {
+      pickBtn.textContent = state.selecting ? t("pick.cancel") : t("pick.toggle");
+      pickBtn.setAttribute("aria-pressed", String(state.selecting));
+    }
+    const pickBar = $("#pickBar");
+    if (pickBar) {
+      pickBar.hidden = !state.selecting;
+      $("#pickCount").textContent = t("pick.count", { n: state.picked.size });
+      const channel = $("#pickChannel");
+      if (channel) {
+        const chosen = channel.value;
+        const added = pickChannelChoices(state.data?.maintainers);
+        channel.innerHTML = [
+          `<option value="">${esc(t("pick.keep"))}</option>`,
+          `<option value="direct">${esc(t("ch.direct"))}</option>`,
+          ...added.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`),
+        ].join("");
+        if ([...channel.options].some((o) => o.value === chosen)) channel.value = chosen;
+      }
+      const card = $("#pickCard");
+      if (card) {
+        const chosen = card.value;
+        card.innerHTML = [
+          `<option value="">${esc(t("pick.keep"))}</option>`,
+          `<option value="none">${esc(t("filter.noCard"))}</option>`,
+          ...(state.data?.paymentCards || []).map((c) => `<option value="${esc(c.id)}">${esc(cardOptionLabel(c))}</option>`),
+        ].join("");
+        if ([...card.options].some((o) => o.value === chosen)) card.value = chosen;
+      }
+    }
     syncLangButton();
+  }
+
+  function cardOptionLabel(c) {
+    const name = String(c?.name || "").trim();
+    const last4 = String(c?.last4 || "").trim();
+    const brand = String(c?.brand || "").trim();
+    const parts = [];
+    if (name) parts.push(name);
+    if (last4 && !name.includes(last4)) parts.push(last4);
+    if (brand && !name.includes(brand) && brand !== last4) parts.push(brand);
+    return parts.join(" \u00b7 ");
+  }
+
+  function pickChannelLabel(m) {
+    const meta = getChannelMeta(m.channel);
+    const region = String(m.region || "").trim();
+    const short = meta.short || meta.label || "";
+    return region && !short.includes(region) ? `${short} \u00b7 ${region}` : short;
+  }
+
+  function pickChannelChoices(maintainers) {
+    const added = (maintainers || []).filter((m) => m && m.id && m.channel && m.channel !== "direct");
+    const bases = added.map((m) => pickChannelLabel(m));
+    const counts = new Map();
+    for (const base of bases) counts.set(base, (counts.get(base) || 0) + 1);
+    return added.map((m, i) => {
+      const base = bases[i];
+      const who = String(m.email || m.label || "").trim();
+      return { value: `m:${m.id}`, label: counts.get(base) > 1 && who ? `${base} \u00b7 ${who}` : base };
+    });
+  }
+
+  function pickChannelWrite(value, maintainers) {
+    if (!value) return null;
+    if (value === "direct") return { billingChannel: "direct", maintainerId: "" };
+    if (!String(value).startsWith("m:")) return null;
+    const found = (maintainers || []).find((m) => m.id === String(value).slice(2));
+    if (!found || !found.channel || found.channel === "direct") return null;
+    return {
+      billingChannel: String(found.channel).startsWith("apple") ? "apple" : "",
+      maintainerId: found.id,
+    };
+  }
+
+  function pickMark(id) {
+    if (!state.selecting) return "";
+    return `<label class="pick-box"><input type="checkbox" class="pick-svc" data-pick="${esc(id)}" ${state.picked.has(id) ? "checked" : ""} aria-label="${esc(t("pick.item"))}"></label>`;
+  }
+
+  function togglePicked(id) {
+    if (state.picked.has(id)) state.picked.delete(id);
+    else state.picked.add(id);
+    document.querySelectorAll(`[data-open-id="${CSS.escape(id)}"]`).forEach((el) => {
+      el.classList.toggle("is-picked", state.picked.has(id));
+    });
+    document.querySelectorAll(`.pick-svc[data-pick="${CSS.escape(id)}"]`).forEach((el) => {
+      el.checked = state.picked.has(id);
+    });
+    $("#pickCount").textContent = t("pick.count", { n: state.picked.size });
   }
 
   function resetFilters() {
     state.channel = "all";
     state.product = "all";
+    state.card = "all";
     state.search = "";
     state.tlStatus = "all";
     state.tlHighlightKey = null;
@@ -648,8 +754,25 @@
   function getServiceEffectiveChannel(s, m) {
     if (m?.channel) return m.channel;
     if (s.maintainerChannel) return s.maintainerChannel;
+    if (s.billingChannel) return s.billingChannel;
     if ((s.cards || []).length > 0) return "direct";
     return "";
+  }
+
+  function serviceCardIds(s, m) {
+    const own = s?.cards || [];
+    return new Set((own.length ? own : m?.cards || []).map((c) => c.id));
+  }
+
+  function matchesCardFilter(s, m) {
+    if (state.card === "all") return true;
+    const ids = serviceCardIds(s, m);
+    return state.card === "none" ? ids.size === 0 : ids.has(state.card);
+  }
+
+  function matchesChannel(channel) {
+    return state.channel === "all" || state.channel === channel ||
+      (state.channel === "apple" && channel?.startsWith("apple-"));
   }
 
   function getVisibleServicesForMaintainer(m) {
@@ -661,6 +784,7 @@
       if (activeOnly && s.status !== "active" && s.status !== "cancelled" && !s.magpie && m.services.length > 1) {
         return false;
       }
+      if (!matchesCardFilter(s, m)) return false;
       if (!mSelfMatched && !matchesSearch(getServiceSelfBlob(s))) {
         return false;
       }
@@ -677,11 +801,15 @@
           m.alerts.some((a) => a.level === "critical" || a.level === "warn") ||
           m.services.some((s) => s.alerts.length > 0);
         if (!hasRisk) return false;
-      } else if (state.channel !== "all" && m.channel !== state.channel) {
+      } else if (!matchesChannel(m.channel)) {
         return false;
       }
       if (state.product !== "all") {
         if (!m.services.some((s) => matchProductFilter(s.product))) return false;
+      }
+      if (state.card !== "all") {
+        const ownsCard = state.card !== "none" && (m.cards || []).some((c) => c.id === state.card);
+        if (!ownsCard && !m.services.some((s) => matchesCardFilter(s, m))) return false;
       }
       if (activeOnly && !m.isActiveMaintainer) return false;
       const blob = [getMaintainerSelfBlob(m), ...m.services.map((s) => getServiceSelfBlob(s))].join(" ");
@@ -700,9 +828,10 @@
         const hasRisk =
           s.alerts.length > 0 || (m && m.alerts.some((a) => a.level === "critical" || a.level === "warn"));
         if (!hasRisk) return false;
-      } else if (state.channel !== "all" && effCh !== state.channel) {
+      } else if (!matchesChannel(effCh)) {
         return false;
       }
+      if (!matchesCardFilter(s, m)) return false;
       if (activeOnly) {
         const alive = s.status === "active" || s.status === "cancelled" || s.status === "free" || Boolean(s.magpie);
         if (!alive) return false;
@@ -727,7 +856,6 @@
   function computeFilteredContext() {
     const d = state.data;
     const filtered = hasExplicitFilter();
-    const activeOnly = effectiveActiveOnly();
     const allMaintainers = d?.maintainers || [];
     const allServices = d?.services || [];
     const maintainersById = new Map(allMaintainers.map((m) => [m.id, m]));
@@ -738,24 +866,12 @@
     const filteredMMap = new Map(maintainers.map((m) => [m.id, m]));
     const filteredSMap = new Map(services.map((s) => [s.id, s]));
 
-    // Split unmatchedServices into direct-billed (has direct cards) vs unassigned (neither maintainer nor card)
+    // Split unmatchedServices into known billing subjects vs unassigned accounts.
     const directServices = [];
     const orphanServices = [];
     for (const s of d?.unmatchedServices || []) {
-      const isDirect = (s.cards || []).length > 0;
-      if (state.channel === "alert") {
-        if (!s.alerts.length) continue;
-      } else if (state.channel === "direct") {
-        if (!isDirect) continue;
-      } else if (state.channel !== "all") {
-        continue;
-      }
-      if (!matchProductFilter(s.product)) continue;
-      if (activeOnly && s.status !== "active" && s.status !== "cancelled" && s.status !== "free" && !s.magpie) {
-        continue;
-      }
-      if (!matchesSearch(getServiceSelfBlob(s))) continue;
-      if (isDirect) directServices.push(s);
+      if (!filteredSMap.has(s.id)) continue;
+      if (getServiceEffectiveChannel(s)) directServices.push(s);
       else orphanServices.push(s);
     }
 
@@ -840,13 +956,14 @@
         if (!hasRisk) return false;
       } else if (state.channel !== "all") {
         if (mnt) {
-          if (mnt.channel !== state.channel) return false;
-        } else if (svc && (svc.cards || []).length > 0) {
-          if (state.channel !== "direct") return false;
+          if (!matchesChannel(mnt.channel)) return false;
+        } else if (svc && getServiceEffectiveChannel(svc)) {
+          if (!matchesChannel(getServiceEffectiveChannel(svc))) return false;
         } else if (!matchPaymentMethodChannel(tItem.paymentMethod, state.channel)) {
           return false;
         }
       }
+      if (!matchesCardFilter(svc, mnt) && tItem.cardId !== state.card) return false;
       const blob = [
         tItem.date,
         tItem.product,
@@ -976,6 +1093,10 @@
     if (state.product !== "all") {
       tags.push(state.product === "__other__" ? t("ch.other.short") : getProductMeta(state.product).short);
     }
+    if (state.card !== "all") {
+      const card = (state.data?.paymentCards || []).find((c) => c.id === state.card);
+      tags.push(card ? `${card.name}${card.last4 ? ` ${card.last4}` : ""}` : t("filter.noCard"));
+    }
     if (state.search.trim()) {
       tags.push(`"${state.search.trim()}"`);
     }
@@ -1027,6 +1148,7 @@
       nextRenew = ctx.renewals[0];
     }
 
+    maintainersTotal += new Set(ctx.directServices.map((svc) => getServiceEffectiveChannel(svc))).size;
     const secondaryCur = dispCur === "USD" ? "CNY" : "USD";
     const secondaryAmt = convertCurrency(monthlyTotalCny, "CNY", secondaryCur, rates);
     const secondaryTxt =
@@ -1177,7 +1299,8 @@
     const maintainers = ctx.maintainers;
     const directServices = ctx.directServices || [];
     const orphanServices = ctx.orphanServices || [];
-    const visibleServicesCount = maintainers.reduce(
+    const channelMaintainersForCount = maintainers.filter((m) => m.channel !== "direct");
+    const visibleServicesCount = channelMaintainersForCount.reduce(
       (sum, m) => sum + getVisibleServicesForMaintainer(m).length,
       0,
     );
@@ -1256,30 +1379,37 @@
       }
     `;
 
-    const directHtml = directServices.length
-      ? `
+    const channelMaintainers = maintainers.filter((m) => m.channel !== "direct");
+    const directChannelAccounts = maintainers.filter((m) => m.channel === "direct");
+    const subjectHtml = ["direct", "apple"].map((channel) => {
+      const rows = directServices.filter((s) => getServiceEffectiveChannel(s) === channel);
+      const accountCards = channel === "direct" ? directChannelAccounts.map(renderMaintainerCard).join("") : "";
+      if (!rows.length && !accountCards) return "";
+      return `
       <div class="section-hd">
-        <h2>${esc(t("cards.secDirect"))} <span class="badge badge-subtle">${esc(t("cards.secDirectSub", { n: directServices.length }))}</span></h2>
-        <button class="btn btn-sm" data-create="service" type="button">${esc(t("cards.addService"))}</button>
+        <h2>${esc(t(`cards.sec.${channel}`))} <span class="badge badge-subtle">${esc(t("cards.secDirectSub", { n: rows.length + (channel === "direct" ? directChannelAccounts.length : 0) }))}</span></h2>
+        <button class="btn btn-sm" data-create="service" data-subject="${channel}" type="button">${esc(t("cards.addService"))}</button>
       </div>
-      <div class="direct-grid">
-        ${directServices.map(renderDirectServiceCard).join("")}
-      </div>
-    `
-      : "";
+      ${rows.length ? `<div class="direct-grid">${rows.map(renderDirectServiceCard).join("")}</div>` : ""}
+      ${accountCards ? `<div class="cards-grid">${accountCards}</div>` : ""}`;
+    }).join("");
 
     const resetBtnHtml = ctx.filtered
       ? ` <button class="btn btn-sm" data-reset-filters type="button" style="margin-left:8px">${esc(t("action.resetFilters"))}</button>`
       : "";
 
+    if (CHANNEL_FORM.includes(state.channel) && !directServices.length && !maintainers.length) {
+      return `<div class="empty-box">${esc(t("cards.emptyFiltered"))}
+        <button class="btn" data-create="service" type="button">${esc(t("cards.addService"))} · ${esc(getChannelMeta(state.channel).short)}</button>${resetBtnHtml}</div>`;
+    }
     const hiddenByScope = state.data?.scope?.active && (state.data?.scope?.hiddenServicesCount || 0) > 0;
     const showMaintainersSection =
-      maintainers.length > 0 || (directServices.length === 0 && orphanServices.length === 0);
+      channelMaintainers.length > 0 || (directServices.length === 0 && directChannelAccounts.length === 0 && orphanServices.length === 0);
 
     let maintainersHtml = "";
     if (showMaintainersSection) {
       let emptyBody = "";
-      if (!maintainers.length) {
+      if (!channelMaintainers.length) {
         if (ctx.filtered) {
           emptyBody = `<div class="empty-box">${esc(t("cards.emptyFiltered"))}${resetBtnHtml}</div>`;
         } else if (hiddenByScope) {
@@ -1290,10 +1420,10 @@
       }
       maintainersHtml = `
         <div class="section-hd">
-          <h2>${esc(t("cards.secMaintainers"))} <span class="badge badge-subtle">${esc(t("cards.secMaintainersSub", { m: maintainers.length, s: visibleServicesCount }))}</span></h2>
+          <h2>${esc(t("cards.secMaintainers"))} <span class="badge badge-subtle">${esc(t("cards.secMaintainersSub", { m: channelMaintainers.length, s: visibleServicesCount }))}</span></h2>
           <button class="btn btn-sm" data-create="maintainer" type="button">${esc(t("cards.addMaintainer"))}</button>
         </div>
-        ${maintainers.length ? `<div class="cards-grid">${maintainers.map(renderMaintainerCard).join("")}</div>` : emptyBody}
+        ${channelMaintainers.length ? `<div class="cards-grid">${channelMaintainers.map(renderMaintainerCard).join("")}</div>` : emptyBody}
       `;
     }
 
@@ -1309,7 +1439,8 @@
     `
       : "";
 
-    return `${cardsHtml}${directHtml}${maintainersHtml}${orphanHtml}`;
+    return `${cardsHtml}${subjectHtml}${maintainersHtml}${orphanHtml}`;
+
   }
 
   function renderDirectServiceCard(s) {
@@ -1317,13 +1448,16 @@
     const renewText = renewWhenText(s);
     const renewUrgent = s.daysUntilRenew !== null && s.daysUntilRenew <= 5;
     const priceLabel = formatServicePrice(s);
+    const channel = getServiceEffectiveChannel(s);
+    const subject = channel && getChannelMeta(channel);
     const cardPills = (s.cards || [])
-      .map((c) => `<span class="badge badge-card">${ICONS.card} ${esc(c.name)}${c.last4 ? ` ${esc(c.last4)}` : ""}</span>`)
+      .map((c) => `<span class="badge badge-card">${ICONS.card} ${esc(cardOptionLabel(c))}</span>`)
       .join("");
 
     return `
-      <div class="svc-direct-card" data-open-type="service" data-open-id="${esc(s.id)}">
+      <div class="svc-direct-card${state.picked.has(s.id) ? " is-picked" : ""}" data-open-type="service" data-open-id="${esc(s.id)}">
         <div class="svc-head">
+          ${pickMark(s.id)}
           <div class="svc-name-wrap">
             <span class="badge ${pm.cls}">${esc(pm.short)}</span>
             <span class="svc-email" title="${esc(maskText(s.email))}">${esc(maskText(s.email))}</span>
@@ -1331,7 +1465,7 @@
           <span class="badge ${statusCls(s.status)}">${esc(t(`sstatus.${s.status}`))}</span>
         </div>
         <div class="svc-sub">
-          ${cardPills ? `<span class="badge badge-direct">${esc(t("cards.directTag"))}</span>${cardPills}` : ""}
+          ${subject ? `<span class="badge ${subject.cls}">${esc(subject.short)}</span>` : ""}${cardPills}
           ${s.magpie?.alias ? `<span class="badge badge-ok">Magpie: ${esc(maskText(s.magpie.alias))}</span>` : s.magpie ? `<span class="badge badge-ok">${esc(t("cards.online"))}</span>` : ""}
           ${s.plan ? `<span class="badge badge-subtle">${esc(s.plan)}</span>` : ""}
           ${s.billingCycle && s.billingCycle !== "monthly" ? `<span class="badge badge-subtle">${esc(t(`cycle.${s.billingCycle}`))}</span>` : ""}
@@ -1356,7 +1490,7 @@
 
     const cardPills = [
       ...m.cards.map(
-        (c) => `<span class="badge badge-card">${ICONS.card} ${esc(c.name)}${c.last4 ? ` ${esc(c.last4)}` : ""}</span>`,
+        (c) => `<span class="badge badge-card">${ICONS.card} ${esc(cardOptionLabel(c))}</span>`,
       ),
       ...(m.balance !== null && m.balance > 0
         ? [
@@ -1414,8 +1548,9 @@
     const priceLabel = formatServicePrice(s);
 
     return `
-      <div class="svc-item" data-open-type="service" data-open-id="${esc(s.id)}">
+      <div class="svc-item${state.picked.has(s.id) ? " is-picked" : ""}" data-open-type="service" data-open-id="${esc(s.id)}">
         <div class="svc-head">
+          ${pickMark(s.id)}
           <div class="svc-name-wrap">
             <span class="badge ${pm.cls}">${esc(pm.short)}</span>
             <span class="svc-email" title="${esc(maskText(s.email))}">${esc(maskText(s.email))}</span>
@@ -1448,16 +1583,25 @@
     const directServices = ctx.directServices || [];
     const orphanServices = ctx.orphanServices || [];
 
-    if (!maintainers.length && !directServices.length && !orphanServices.length) {
+    const subjects = CHANNEL_FORM.filter((channel) => matchesChannel(channel) &&
+      directServices.some((s) => channelFamily(getServiceEffectiveChannel(s)) === channel));
+    if (!subjects.length && !maintainers.length && !directServices.length && !orphanServices.length) {
       const resetBtn = ctx.filtered
         ? ` <button class="btn btn-sm" data-reset-filters type="button" style="margin-left:8px">${esc(t("action.resetFilters"))}</button>`
         : "";
       return `<div class="empty-box">${esc(t("graph.empty"))}${resetBtn}</div>`;
     }
 
-    const useMiddleCol = maintainers.length > 0 || orphanServices.length > 0;
     const colCards = new Map();
-    const colMaintainers = [];
+    const colMaintainers = subjects.map((channel) => {
+      const count = directServices.filter((s) => getServiceEffectiveChannel(s) === channel).length;
+      return {
+        id: `m::__${channel}`,
+        title: getChannelMeta(channel).label,
+        sub: count ? t("cards.secDirectSub", { n: count }) : t("graph.addSubject"),
+        addSubject: count ? "" : channel,
+      };
+    });
     const colServices = new Map();
     const colTargets = new Map();
     const edges = [];
@@ -1469,8 +1613,9 @@
       return "edge-card";
     };
 
-    const ensureCardNode = (id, title) => {
-      const cNodeId = `c::${id}`;
+    const ensureCardNode = (parentId, id, title) => {
+      // Scope shared cards and placeholders to their billing subject to avoid cross-subject paths.
+      const cNodeId = `c::${parentId}::${id}`;
       if (!colCards.has(cNodeId)) {
         colCards.set(cNodeId, {
           id: cNodeId,
@@ -1479,6 +1624,7 @@
           title,
           sub: t("graph.cardSub"),
         });
+        edges.push({ from: parentId, to: cNodeId, cls: "edge-card" });
       }
       return cNodeId;
     };
@@ -1487,17 +1633,13 @@
       const sNodeId = `s::${s.id}`;
       const pm = getProductMeta(s.product);
       if (!colServices.has(sNodeId)) {
-        const dayPart = s.renewsMonthly
-          ? ` · ${t("graph.daySuffix", { day: s.renewDay })}`
-          : s.renewsOn
-            ? ` · ${s.renewsOn}`
-            : "";
+        const dayPart = renewDateLabel(s);
         colServices.set(sNodeId, {
           id: sNodeId,
           rawId: s.id,
           openType: "service",
           title: maskText(s.email),
-          sub: `${pm.short} · ${s.plan || t(`sstatus.${s.status}`)}${dayPart}`,
+          sub: [pm.short, dayPart, s.plan || t(`sstatus.${s.status}`)].filter(Boolean).join(" · "),
         });
       }
       for (const pid of parentNodeIds) {
@@ -1547,57 +1689,33 @@
         critical: m.alerts.some((a) => a.level === "critical"),
       });
 
-      const cardList = m.cards.length
-        ? m.cards.map((c) => ({ id: c.id, label: c.last4 ? `${c.name} ${c.last4}` : c.name }))
+      const parentsFor = (cards) => (cards.length
+        ? cards.map((c) => ({ id: c.id, label: c.last4 ? `${c.name} ${c.last4}` : c.name }))
         : m.balance > 0
           ? [{ id: `bal_${m.balanceCurrency}`, label: t("graph.balanceNode", { cur: m.balanceCurrency }) }]
-          : [{ id: "card-none", label: t("graph.noCard") }];
+          : [{ id: "card-none", label: t("graph.noCard") }]
+      ).map((c) => ensureCardNode(mNodeId, c.id, c.label));
 
-      for (const c of cardList) {
-        const cNodeId = ensureCardNode(c.id, c.label);
-        edges.push({ from: cNodeId, to: mNodeId, cls: "edge-card" });
-      }
-
-      for (const s of getVisibleServicesForMaintainer(m)) {
-        appendServiceEdges([mNodeId], s);
+      const services = getVisibleServicesForMaintainer(m);
+      if (!services.length) parentsFor(m.cards);
+      for (const s of services) {
+        appendServiceEdges(parentsFor(s.cards?.length ? s.cards : m.cards), s);
       }
     }
 
-    if (directServices.length > 0) {
-      if (useMiddleCol) {
-        const mNodeId = "m::__direct";
-        colMaintainers.push({
-          id: mNodeId,
-          rawId: "",
-          openType: "",
-          title: t("graph.directNode"),
-          sub: t("graph.directNodeSub"),
-          critical: false,
-        });
-        const linkedCards = new Set();
-        for (const s of directServices) {
-          for (const c of s.cards || []) {
-            const cNodeId = ensureCardNode(c.id, c.last4 ? `${c.name} ${c.last4}` : c.name);
-            if (!linkedCards.has(cNodeId)) {
-              linkedCards.add(cNodeId);
-              edges.push({ from: cNodeId, to: mNodeId, cls: "edge-card" });
-            }
-          }
-          appendServiceEdges([mNodeId], s);
-        }
-      } else {
-        for (const s of directServices) {
-          const parentIds = (s.cards || []).map((c) =>
-            ensureCardNode(c.id, c.last4 ? `${c.name} ${c.last4}` : c.name),
-          );
-          appendServiceEdges(parentIds, s);
-        }
-      }
+    for (const s of directServices) {
+      const channel = getServiceEffectiveChannel(s) || "direct";
+      const mNodeId = `m::__${channel}`;
+      const cards = s.cards?.length ? s.cards : [{ id: "card-none", name: t("graph.noCard") }];
+      const parentIds = cards.map((c) =>
+        ensureCardNode(mNodeId, c.id, c.last4 ? `${c.name} ${c.last4}` : c.name),
+      );
+      appendServiceEdges(parentIds, s);
     }
 
     if (orphanServices.length > 0) {
       const mNodeId = "m::__unassigned";
-      const cNodeId = ensureCardNode("card-none", t("graph.noCard"));
+      const cNodeId = ensureCardNode(mNodeId, "card-none", t("graph.noCard"));
       colMaintainers.push({
         id: mNodeId,
         rawId: "",
@@ -1606,28 +1724,19 @@
         sub: t("graph.unassignedSub", { n: orphanServices.length }),
         critical: false,
       });
-      edges.push({ from: cNodeId, to: mNodeId, cls: "edge-card" });
       for (const s of orphanServices) {
-        appendServiceEdges([mNodeId], s);
+        appendServiceEdges([cNodeId], s);
       }
     }
 
-    const columns = useMiddleCol
-      ? [
-          { title: t("graph.col1", { n: colCards.size }), x: 18, w: 184, nodes: [...colCards.values()] },
-          { title: t("graph.col2", { n: colMaintainers.length }), x: 260, w: 252, nodes: colMaintainers },
-          { title: t("graph.col3", { n: colServices.size }), x: 570, w: 256, nodes: [...colServices.values()] },
-          ...(colTargets.size > 0
-            ? [{ title: t("graph.col4", { n: colTargets.size }), x: 884, w: 230, nodes: [...colTargets.values()] }]
-            : []),
-        ]
-      : [
-          { title: t("graph.col1", { n: colCards.size }), x: 24, w: 240, nodes: [...colCards.values()] },
-          { title: t("graph.col3Direct", { n: colServices.size }), x: 356, w: 300, nodes: [...colServices.values()] },
-          ...(colTargets.size > 0
-            ? [{ title: t("graph.col4Direct", { n: colTargets.size }), x: 748, w: 290, nodes: [...colTargets.values()] }]
-            : []),
-        ];
+    const columns = [
+      { title: t("graph.col1", { n: colMaintainers.length }), x: 18, w: 252, nodes: colMaintainers },
+      { title: t("graph.col2", { n: colCards.size }), x: 320, w: 200, nodes: [...colCards.values()] },
+      { title: t("graph.col3", { n: colServices.size }), x: 570, w: 256, nodes: [...colServices.values()] },
+      ...(colTargets.size > 0
+        ? [{ title: t("graph.col4", { n: colTargets.size }), x: 884, w: 230, nodes: [...colTargets.values()] }]
+        : []),
+    ];
 
     const lastCol = columns[columns.length - 1];
     const svgWidth = Math.max(820, lastCol.x + lastCol.w + 24);
@@ -1667,7 +1776,7 @@
             const p = posMap.get(n.id);
             const maxChars = Math.floor((p.w - 20) / 7);
             return `
-              <g class="g-node ${n.critical ? "critical" : ""}" data-graph-node="${esc(n.id)}" data-open-type="${esc(n.openType || "")}" data-open-id="${esc(n.rawId || "")}">
+              <g class="g-node ${n.critical ? "critical" : ""}${state.picked?.has(n.rawId) ? " is-picked" : ""}" tabindex="0" role="button" aria-label="${esc(`${n.title}, ${n.sub}`)}" data-graph-node="${esc(n.id)}" ${n.addSubject ? `data-create="service" data-subject="${n.addSubject}"` : ""} data-open-type="${esc(n.openType || "")}" data-open-id="${esc(n.rawId || "")}">
                 <rect class="g-node-rect" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" />
                 <text class="g-node-title" x="${p.x + 10}" y="${p.y + 20}">${esc(trunc(n.title, maxChars))}</text>
                 <text class="g-node-sub" x="${p.x + 10}" y="${p.y + 37}">${esc(trunc(n.sub, maxChars + 4))}</text>
@@ -1812,12 +1921,12 @@
                         : t("svc.notInMagpie");
                       const priceLabel = formatServicePrice(s);
                       const directCards = (s.cards || [])
-                        .map((c) => `<span class="badge badge-card" style="margin:1px">${esc(c.name)}${c.last4 ? ` ${esc(c.last4)}` : ""}</span>`)
+                        .map((c) => `<span class="badge badge-card" style="margin:1px">${esc(cardOptionLabel(c))}</span>`)
                         .join("");
                       let billingCell = `<span style="color:var(--dim)">${esc(t("svc.notSet"))}</span>`;
                       if (m) {
                         const mCards = [
-                          ...m.cards.map((c) => `<span class="badge badge-card" style="margin:1px">${esc(c.name)}</span>`),
+                          ...m.cards.map((c) => `<span class="badge badge-card" style="margin:1px">${esc(cardOptionLabel(c))}</span>`),
                           ...(m.balance !== null && m.balance > 0
                             ? [`<span class="badge badge-subtle" style="margin:1px">${esc(t("cards.balance", { val: m.balance, cur: m.balanceCurrency }))}</span>`]
                             : []),
@@ -1825,18 +1934,20 @@
                         billingCell = `
                           <span class="badge ${ch.cls}">${esc(ch.short)}</span>
                           <div style="margin-top:2px;font-weight:500">${esc(maskText(m.email))}</div>
-                          ${mCards ? `<div style="margin-top:3px">${mCards}</div>` : ""}
+                          ${directCards || mCards ? `<div style="margin-top:3px">${directCards || mCards}</div>` : ""}
                         `;
-                      } else if (directCards) {
+                      } else if (getServiceEffectiveChannel(s)) {
+                        const subject = getChannelMeta(getServiceEffectiveChannel(s));
                         billingCell = `
-                          <span class="badge badge-direct">${esc(t("cards.directTag"))}</span>
+                          <span class="badge ${subject.cls}">${esc(subject.short)}</span>
                           <div style="margin-top:3px">${directCards}</div>
                         `;
                       }
                       return `
-                        <tr data-open-type="service" data-open-id="${esc(s.id)}">
+                        <tr class="${state.picked.has(s.id) ? "is-picked" : ""}" data-open-type="service" data-open-id="${esc(s.id)}">
                           <td>
                             <div style="display:flex;align-items:center;gap:6px">
+                              ${pickMark(s.id)}
                               <span class="badge ${pm.cls}">${esc(pm.short)}</span>
                               <span style="font-weight:600">${esc(maskText(s.email))}</span>
                             </div>
@@ -2061,7 +2172,8 @@
     if (mnt?.channel === "apple" || mnt?.channel === "apple-us" || mnt?.channel === "apple-other") {
       return { key: "rail:apple-store", label: t("tl.railAppStore") };
     }
-    if (mnt?.channel === "direct") return { key: "rail:direct", label: t("tl.railDirect") };
+    if (svc?.billingChannel === "apple") return { key: "rail:apple-store", label: t("tl.railAppStore") };
+    if (mnt?.channel === "direct" || svc?.billingChannel === "direct") return { key: "rail:direct", label: t("tl.railDirect") };
     return { key: "rail:other", label: t("tl.otherPayment") };
   }
 
@@ -2358,7 +2470,7 @@
         svc.daysUntilRenew !== null &&
         (state.tlStatus === "all" || state.tlStatus === "paid")
       ) {
-        const nextStart = todayTs + svc.daysUntilRenew * DAY_MS;
+        const nextStart = parseIsoDayUtc(svc.renewsOn) ?? todayTs + svc.daysUntilRenew * DAY_MS;
         const nextEnd = addCycleEndUtc(nextStart, svc.billingCycle, svc.plan);
         if (nextStart >= row.latestEndTs - 2 * DAY_MS) {
           const lastSeg = row.segments[row.segments.length - 1];
@@ -3187,16 +3299,18 @@
                     const pm = getProductMeta(r.product);
                     const priceLabel = formatServicePrice(r) || r.plan;
                     return `
-                      <div class="cal-card ${cls}">
+                      <div class="cal-card ${cls}${state.picked.has(r.serviceId) ? " is-picked" : ""}">
                         <div class="cal-day">
+                          ${pickMark(r.serviceId)}
                           <span>${esc(renewDateLabel(r))}</span>
+                          ${r.dateSource ? `<span class="badge badge-subtle">${esc(t(`date.${r.dateSource}`))}</span>` : ""}
                           <span class="badge ${r.daysUntil <= 5 ? "badge-warn" : "badge-subtle"}">${esc(fmtWhen(r.daysUntil))}</span>
                         </div>
                         <div style="display:flex;gap:5px;align-items:center;cursor:pointer" data-open-type="service" data-open-id="${esc(r.serviceId)}">
                           <span class="badge ${pm.cls}">${esc(pm.short)}</span>
                           <strong style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(maskText(r.alias || r.email))}</strong>
                         </div>
-                        <div style="font-size:11.5px;color:var(--dim)">${esc(t("ops.payer", { who: maskText(r.maintainerEmail || t("svc.notSet")) }))}</div>
+                        <div style="font-size:11.5px;color:var(--dim)">${esc(t("ops.payer", { who: [r.maintainerChannel && getChannelMeta(r.maintainerChannel).short, maskText(r.maintainerEmail)].filter(Boolean).join(" · ") || t("svc.notSet") }))}</div>
                         ${r.hasCriticalAlert ? `<div style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--bad)">${ICONS.warn} ${esc(t("ops.lockRisk"))}</div>` : ""}
                         <div class="cal-foot">
                           <span style="font-size:11.5px;font-weight:600">${esc(priceLabel)}</span>
@@ -3286,7 +3400,7 @@
           <dl class="kv-list">
             <dt>${esc(t("drawer.channel"))}</dt><dd><span class="badge ${ch.cls}">${esc(ch.short)}</span> ${m.region ? esc(m.region) : ""}</dd>
             <dt>${esc(t("drawer.status"))}</dt><dd><span class="badge ${statusCls(m.status)}">${esc(t(`mstatus.${m.status}`))}</span></dd>
-            <dt>${esc(t("drawer.cards"))}</dt><dd>${m.cards.length ? m.cards.map((c) => `<span class="badge badge-card" style="margin:1px">${ICONS.card} ${esc(c.name)}${c.last4 ? ` ${esc(c.last4)}` : ""}</span>`).join("") : esc(t("drawer.unbound"))}</dd>
+            <dt>${esc(t("drawer.cards"))}</dt><dd>${m.cards.length ? m.cards.map((c) => `<span class="badge badge-card" style="margin:1px">${ICONS.card} ${esc(cardOptionLabel(c))}</span>`).join("") : esc(t("drawer.unbound"))}</dd>
             <dt>${esc(t("drawer.balance"))}</dt><dd>${m.balance !== null ? `${esc(m.balance)} ${esc(m.balanceCurrency)}` : "-"}</dd>
             <dt>${esc(t("drawer.estMonthly"))}</dt><dd>${mMonthly > 0 ? esc(t("drawer.perMonth", { val: formatDisplayMoney(mMonthly, dispCur) })) : "-"}</dd>
             <dt>${esc(t("drawer.devices"))}</dt><dd>${m.devices.length ? m.devices.map((dev) => `<div style="display:flex;align-items:center;gap:5px">${ICONS.phone} ${esc(dev.name)}</div>`).join("") : esc(m.deviceLabel || "-")}</dd>
@@ -3347,13 +3461,15 @@
       const priceLabel = formatServicePrice(s);
       const billingViaHtml = m
         ? `<button class="badge ${getChannelMeta(m.channel).cls}" type="button" data-open-type="maintainer" data-open-id="${esc(m.id)}">${esc(maskText(m.email))}</button>`
-        : (s.cards || []).length > 0
-          ? `<span class="badge badge-direct">${esc(t("cards.directTag"))}</span>`
+        : getServiceEffectiveChannel(s)
+          ? `<span class="badge ${getChannelMeta(getServiceEffectiveChannel(s)).cls}">${esc(getChannelMeta(getServiceEffectiveChannel(s)).short)}</span>`
           : esc(t("drawer.notSpecified"));
       const directCardsHtml = (s.cards || []).length
-        ? `<dt>${esc(t("drawer.directCards"))}</dt><dd>${s.cards.map((c) => `<span class="badge badge-card" style="margin:1px">${ICONS.card} ${esc(c.name)}${c.last4 ? ` ${esc(c.last4)}` : ""}</span>`).join("")}</dd>`
+        ? `<dt>${esc(t("drawer.directCards"))}</dt><dd>${s.cards.map((c) => `<span class="badge badge-card" style="margin:1px">${ICONS.card} ${esc(cardOptionLabel(c))}</span>`).join("")}</dd>`
         : "";
-      const renewRuleText = `${renewDateLabel(s) || "-"} (${s.autoRenew ? t("drawer.autoRenewOn") : t("drawer.autoRenewOff")})`;
+      const renewRuleText = [renewDateLabel(s) || t("svc.notSet"), s.dateSource && t(`date.${s.dateSource}`),
+        s.renewsMonthly && t("ops.dayLabel", { day: s.renewDay }),
+        s.autoRenew ? t("drawer.autoRenewOn") : t("drawer.autoRenewOff")].filter(Boolean).join(" · ");
 
       $("#drawerBody").innerHTML = `
         <div class="detail-sec">
@@ -3509,7 +3625,11 @@
           <label class="field">
             <span>${esc(t("ed.channelType"))}</span>
             <select id="ed_channel">
-              ${CHANNEL_ORDER.map((k) => `<option value="${k}" ${m.channel === k ? "selected" : ""}>${esc(t(`ch.${k}`))}</option>`).join("")}
+              ${
+                [...(m.channel === "direct" ? ["direct"] : []), "apple", "google-play", "paypal", "other"]
+                  .map((k) => `<option value="${k}" ${((m.channel || "").startsWith("apple") ? k === "apple" : m.channel === k) ? "selected" : ""}>${esc(t(`ch.${k}`))}</option>`)
+                  .join("")
+              }
             </select>
           </label>
           <label class="field">
@@ -3607,6 +3727,7 @@
         status: "active",
         plan: preset.plan || "",
         maintainerId: preset.maintainerId || "",
+        billingChannel: "",
         cardIds: [],
         price: "",
         currency: "USD",
@@ -3621,12 +3742,7 @@
         alertText: "",
         note: "",
       };
-      const magpieSelected =
-        s.magpieProvider && s.magpieUser
-          ? `${s.magpieProvider}::${s.magpieUser}`
-          : s.magpie
-            ? `${s.magpie.provider}::${s.magpie.user}`
-            : "";
+      const magpieSelected = s.magpieProvider && s.magpieUser ? `${s.magpieProvider}::${s.magpieUser}` : "";
       const prodSel = renderProductSelector(s.product);
       html = `
         <div class="field-row">
@@ -3653,9 +3769,12 @@
           </label>
         </div>
         <label class="field">
-          <span>${esc(t("ed.maintainerPick"))}</span>
+          <span>${esc(t("ed.billingSubject"))}</span>
           <select id="ed_maintainerId">
-            <option value="">${esc(t("ed.maintainerNone"))}</option>
+            <option value="">${esc(t("graph.unassignedNode"))}</option>
+            ${
+              ["direct", "apple"].map((ch) => `<option value="channel:${ch}" ${!s.maintainerId && getServiceEffectiveChannel(s) === ch ? "selected" : ""}>${esc(t(`ch.${ch}`))}</option>`).join("")
+            }
             ${catMaintainers.map((m) => `<option value="${esc(m.id)}" ${m.id === s.maintainerId ? "selected" : ""}>[${esc(getChannelMeta(m.channel).short)}] ${esc(m.email || m.label)}</option>`).join("")}
           </select>
         </label>
@@ -3696,11 +3815,19 @@
             </select>
           </label>
         </div>
-        <div class="field-row-3">
+        <div class="field-row">
+          <label class="field">
+            <span>${esc(t("ed.nextRenewDate"))}</span>
+            <input id="ed_nextRenewDate" type="date" min="1000-01-01" max="9999-12-31" value="${esc(s.nextRenewDate || "")}" aria-describedby="ed_dateHint">
+            <small id="ed_dateHint" aria-live="polite"></small>
+          </label>
           <label class="field">
             <span>${esc(t("ed.renewDay"))}</span>
-            <input id="ed_renewDay" type="number" min="1" max="31" value="${s.renewDay ?? ""}" placeholder="12">
+            <input id="ed_renewDay" type="number" min="1" max="31" value="${s.renewDay ?? ""}">
+            <small>${esc(t("ed.dayFallback"))}</small>
           </label>
+        </div>
+        <div class="field-row">
           <label class="field">
             <span>${esc(t("ed.usageTag"))}</span>
             <input id="ed_usageTag" type="text" value="${esc(s.usageTag || "")}" placeholder="${esc(t("ed.usageTagPh"))}">
@@ -3716,11 +3843,13 @@
           <span>${esc(t("ed.magpieBind"))}</span>
           <select id="ed_magpieBind">
             <option value="">${esc(t("ed.magpieAuto"))}</option>
+            ${magpieSelected && !(d.magpieAccounts || []).some((a) => `${a.provider}::${a.user}` === magpieSelected)
+              ? `<option value="${esc(magpieSelected)}" selected>${esc(magpieSelected)}</option>` : ""}
             ${(d.magpieAccounts || [])
               .map((a) => {
                 const val = `${a.provider}::${a.user}`;
                 const label = `[${a.provider}] ${a.alias ? `${a.alias} (${a.user})` : a.user}`;
-                return `<option value="${esc(val)}" ${val === magpieSelected ? "selected" : ""}>${esc(label)}</option>`;
+                return `<option value="${esc(val)}" data-expires="${esc(a.expiresOn || "")}" ${val === magpieSelected ? "selected" : ""}>${esc(label)}</option>`;
               })
               .join("")}
           </select>
@@ -3788,7 +3917,7 @@
           <label class="field">
             <span>${esc(t("ed.cardBrand"))}</span>
             <select id="ed_brand">
-              ${["Visa", "Mastercard", "Amex", "UnionPay", "GiftCard", "PayPal", "Alipay", "Other"].map((b) => `<option value="${b}" ${c.brand === b ? "selected" : ""}>${b}</option>`).join("")}
+              ${["Visa", "Mastercard", "Amex", "UnionPay", "GiftCard", "PayPal", "Alipay", "Link", "Other"].map((b) => `<option value="${b}" ${c.brand === b ? "selected" : ""}>${b}</option>`).join("")}
             </select>
           </label>
           <label class="field">
@@ -3953,6 +4082,41 @@
     if (kind === "service" || kind === "transaction") {
       bindProductCustomToggle();
     }
+    if (kind === "service") {
+      const subject = $("#ed_maintainerId");
+      const updateCards = () => {
+        document.querySelectorAll(".ed_svc_card_chk").forEach((input) => {
+          input.disabled = !subject.value;
+          if (!subject.value) input.checked = false;
+        });
+      };
+      subject.addEventListener("change", updateCards);
+      updateCards();
+      const binding = $("#ed_magpieBind");
+      const date = $("#ed_nextRenewDate");
+      // Keep the live value out of the ledger so the next Magpie refresh can advance it.
+      const updateDate = () => {
+        let expires = binding.selectedOptions[0]?.dataset.expires || "";
+        if (!binding.value) {
+          const user = $("#ed_email").value.trim().toLowerCase();
+          const product = readSelectedProduct();
+          const matches = (d.magpieAccounts || []).filter((a) => a.user.toLowerCase() === user &&
+            inferProductFromProvider(a.provider) === product);
+          if (matches.length === 1) expires = matches[0].expiresOn || "";
+        }
+        if (!date.dataset.manual) date.value = expires;
+        $("#ed_dateHint").textContent = date.dataset.manual ? t("ed.dateManual")
+          : expires ? t("ed.dateMagpie") : t("ed.dateMissing");
+      };
+      date.dataset.manual = date.value;
+      date.addEventListener("input", () => { date.dataset.manual = date.value; });
+      date.addEventListener("change", updateDate);
+      binding.addEventListener("change", updateDate);
+      for (const field of ["#ed_email", "#ed_product", "#ed_productCustom"]) {
+        $(field)?.addEventListener("input", updateDate);
+      }
+      updateDate();
+    }
     if (kind === "transaction") {
       const svcSel = $("#ed_serviceId");
       if (svcSel) {
@@ -4036,7 +4200,7 @@
         channel: val("ed_channel"),
         status: val("ed_status"),
         email,
-        region: val("ed_region"),
+        region: val("ed_region") || { "apple-us": "US", "apple-tr": "TR" }[(state.data.maintainers.find((x) => x.id === ed.id) || {}).channel] || "",
         cardIds: [...document.querySelectorAll(".ed_card_chk:checked")].map((el) => el.value),
         deviceIds: [...document.querySelectorAll(".ed_dev_chk:checked")].map((el) => el.value),
         deviceLabel: val("ed_deviceLabel"),
@@ -4056,6 +4220,8 @@
         showToast(t("toast.reqCustomProduct"), "bad");
         return;
       }
+      const nextRenewDate = $("#ed_nextRenewDate");
+      if (!nextRenewDate.reportValidity() || !$("#ed_renewDay").reportValidity()) return;
       const bindRaw = val("ed_magpieBind");
       let magpieProvider = "";
       let magpieUser = "";
@@ -4071,12 +4237,14 @@
         status: val("ed_status"),
         email,
         plan: val("ed_plan"),
-        maintainerId: val("ed_maintainerId"),
+        maintainerId: val("ed_maintainerId").startsWith("channel:") ? "" : val("ed_maintainerId"),
+        billingChannel: val("ed_maintainerId").startsWith("channel:") ? val("ed_maintainerId").slice(8) : "",
         cardIds: [...document.querySelectorAll(".ed_svc_card_chk:checked")].map((el) => el.value),
         deviceIds: [...document.querySelectorAll(".ed_svc_dev_chk:checked")].map((el) => el.value),
         price: val("ed_price") === "" ? null : Number(val("ed_price")),
         currency: val("ed_currency"),
         billingCycle: val("ed_billingCycle"),
+        nextRenewDate: nextRenewDate.dataset.manual || "",
         renewDay: val("ed_renewDay") === "" ? null : Number(val("ed_renewDay")),
         autoRenew: Boolean($("#ed_autoRenew")?.checked),
         usageTag: val("ed_usageTag"),
@@ -4388,6 +4556,26 @@
     menu.hidden = !menu.hidden;
   });
 
+  $("#btnSyncProviders").addEventListener("click", async () => {
+    const btn = $("#btnSyncProviders");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("api/sync-providers", { method: "POST" });
+      state.data = res.state;
+      renderMain();
+      showToast(
+        res.updated || res.imported
+          ? t("toast.providersSynced", { n: res.updated || 0, m: res.imported || 0 })
+          : t("toast.providersUnchanged"),
+        "ok",
+      );
+    } catch (err) {
+      showToast(t("toast.actionFailed", { err: err.message }), "bad");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   $("#btnRefresh").addEventListener("click", async () => {
     const ok = await loadState();
     if (!ok) {
@@ -4462,6 +4650,66 @@
     state.channel = pill.dataset.channel;
     syncControlStates();
     renderMain();
+  });
+
+  $("#mainView").addEventListener("change", (e) => {
+    const input = e.target.closest(".pick-svc");
+    if (!input) return;
+    if (input.checked) state.picked.add(input.dataset.pick);
+    else state.picked.delete(input.dataset.pick);
+    document.querySelectorAll(`[data-open-id="${CSS.escape(input.dataset.pick)}"]`).forEach((el) => {
+      el.classList.toggle("is-picked", input.checked);
+    });
+    $("#pickCount").textContent = t("pick.count", { n: state.picked.size });
+  });
+
+  $("#cardFilter").addEventListener("change", (e) => {
+    state.card = e.target.value;
+    renderMain();
+  });
+
+  $("#btnPick").addEventListener("click", () => {
+    state.selecting = !state.selecting;
+    if (!state.selecting) state.picked.clear();
+    renderMain();
+  });
+
+  $("#btnPickApply").addEventListener("click", async () => {
+    const channel = $("#pickChannel").value;
+    const card = $("#pickCard").value;
+    const ids = [...state.picked];
+    if (!ids.length || (!channel && !card)) {
+      showToast(t("pick.needTarget"), "bad");
+      return;
+    }
+    const btn = $("#btnPickApply");
+    btn.disabled = true;
+    try {
+      for (const id of ids) {
+        const payload = { id };
+        const channelWrite = pickChannelWrite(channel, state.data?.maintainers);
+        if (channel && !channelWrite) {
+          showToast(t("pick.needTarget"), "bad");
+          return;
+        }
+        if (channelWrite) {
+          payload.billingChannel = channelWrite.billingChannel;
+          payload.maintainerId = channelWrite.maintainerId;
+        }
+        if (card) payload.cardIds = card === "none" ? [] : [card];
+        const res = await apiFetch("api/services", { method: "POST", body: JSON.stringify(payload) });
+        state.data = res.state;
+      }
+      state.picked.clear();
+      state.selecting = false;
+      renderMain();
+      showToast(t("pick.applied", { n: ids.length }), "ok");
+    } catch (err) {
+      renderMain();
+      showToast(t("toast.actionFailed", { err: err.message }), "bad");
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   $("#productFilter").addEventListener("click", (e) => {
@@ -4715,7 +4963,7 @@
     if (createBtn) {
       e.stopPropagation();
       $("#addMenu").hidden = true;
-      openEditor(createBtn.dataset.create, null, {});
+      openEditor(createBtn.dataset.create, null, { billingChannel: createBtn.dataset.subject || state.channel });
       return;
     }
 
@@ -4759,13 +5007,25 @@
       const ma = state.data?.unmatchedMagpie?.[idx];
       if (ma) {
         const alias = String(ma.alias || "").trim();
+        const identity = String(ma.user || ma.pin || "").trim();
         const planFromAlias = alias.match(/\(([^)]+)\)/)?.[1] || "";
+        const stem = String(ma.provider || "").toLowerCase().split("-")[0];
+        const existing = (state.data?.services || []).find((s) => {
+          const sameProvider = s.magpieProvider === ma.provider && (!identity || !s.magpieUser || s.magpieUser === identity);
+          const email = String(s.email || "").toLowerCase();
+          return sameProvider || (!ma.user && (email === stem || email === String(ma.provider || "").toLowerCase() || s.product === ma.provider));
+        });
+        if (existing) {
+          openEditor("service", existing.id);
+          return;
+        }
         openEditor("service", null, {
           product: inferProductFromProvider(ma.provider),
-          email: ma.user.includes("@") ? ma.user : alias || ma.user,
+          email: identity.includes("@") ? identity : alias || identity || ma.provider,
           plan: ma.plan || planFromAlias,
+          billingChannel: "",
           magpieProvider: ma.provider,
-          magpieUser: ma.user,
+          magpieUser: identity,
           loginLocation: `Magpie (${ma.provider})`,
         });
       }
@@ -4940,6 +5200,15 @@
       return;
     }
 
+    if (e.target.closest(".pick-box")) return;
+    if (state.selecting) {
+      const item = e.target.closest("[data-open-type='service'][data-open-id]");
+      if (item && !e.target.closest("button, a, input, select")) {
+        togglePicked(item.dataset.openId);
+        return;
+      }
+    }
+
     const graphNode = e.target.closest("[data-graph-node]");
     if (graphNode) {
       const gid = graphNode.dataset.graphNode;
@@ -5009,6 +5278,14 @@
   });
 
   $("#mainView").addEventListener("keydown", (e) => {
+    if (state.view === "graph") {
+      const node = e.target.closest("[data-graph-node]");
+      if (node && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        node.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      }
+      return;
+    }
     if (state.view !== "transactions") return;
     if (e.key === "Enter" || e.key === " ") {
       const seg = e.target.closest(".tl-seg");

@@ -684,6 +684,74 @@ button, input, select, textarea { font-family: inherit; }
 }
 
 /* Magpie .pm-find search input */
+.card-filter {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--pill);
+}
+.card-filter select {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 22px;
+  max-width: 168px;
+  margin: 0;
+  border: 0;
+  border-radius: 5px;
+  background-color: transparent;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16'%3E%3Cpath d='M4 6.2 8 10.2 12 6.2' fill='none' stroke='%23999' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+  color: var(--ctl-fg);
+  color-scheme: dark;
+  font: 450 11.5px/1 var(--font);
+  padding: 0 22px 0 9px;
+  cursor: pointer;
+}
+.card-filter select:hover { color: var(--fg); }
+.card-filter select:focus-visible, .pick-bar select:focus-visible, #btnPick:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+}
+.pick-bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  color: var(--fg-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pick-bar select {
+  height: 26px;
+  max-width: 180px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--pill);
+  color: var(--ctl-fg);
+  font: 450 11.5px/1 var(--font);
+  padding: 0 8px;
+}
+.pick-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.pick-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+}
+.svc-direct-card.is-picked, .svc-item.is-picked, tr.is-picked, .cal-card.is-picked, .g-node.is-picked .g-node-rect {
+  outline: 2px solid var(--accent);
+}
 .filters {
   display: flex;
   align-items: center;
@@ -1033,6 +1101,7 @@ button.badge-card:hover {
 .g-edge.edge-card.active { stroke: var(--accent); }
 .g-edge.edge-live.active { stroke: var(--green); }
 .g-node { cursor: pointer; transition: opacity .16s ease; }
+.g-node:focus-visible .g-node-rect { stroke: var(--fg); stroke-width: 3; }
 .g-node.dimmed { opacity: .24; }
 .g-node-rect { fill: var(--card-2); stroke: var(--line); stroke-width: 1; rx: 8; transition: stroke .14s ease, fill .14s ease; }
 .g-node:hover .g-node-rect { stroke: color-mix(in srgb, var(--fg) 35%, var(--line)); fill: var(--pill); }
